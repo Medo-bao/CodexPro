@@ -6,15 +6,7 @@
 
 CodexPro 是独立的第三方工具，与 OpenAI 无隶属关系。程序使用与 ChatGPT 相同的图标，Windows 文件属性中的产品名称为 CodexPro。本版本未签名。
 
-![模拟会话中的用量状态栏](docs/statusbar-dark.png)
-
-<details>
-<summary>查看浅色窄窗口示例</summary>
-
-<img src="docs/statusbar-light.png" alt="浅色主题窄窗口中的五项读数" width="320">
-
-两张示例均使用模拟数据。
-</details>
+![CodexPro 在输入框下方显示输出速度、首 Token 延迟、缓存命中率、累计用量和上下文占用](docs/statusbar.png)
 
 ## 开始使用
 
