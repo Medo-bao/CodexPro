@@ -1,12 +1,30 @@
-# CodexPro 1.0.0
+# CodexPro 1.0.1
 
 在 Windows 版 Codex 的输入框下方显示一行用量信息。打开本地编程会话后，状态栏会随会话切换，窗口变窄时自动缩短标签。
 
-**[下载 CodexPro.exe · Windows x64](https://github.com/Medo-bao/CodexPro/releases/download/v1.0.0/CodexPro.exe)**　·　[版本说明](https://github.com/Medo-bao/CodexPro/releases/tag/v1.0.0)
+**[下载 CodexPro 1.0.1 · Windows x64](https://github.com/Medo-bao/CodexPro/releases/download/v1.0.1/CodexPro.exe)**　·　[版本说明](https://github.com/Medo-bao/CodexPro/releases/tag/v1.0.1)
 
 CodexPro 是独立的第三方工具，与 OpenAI 无隶属关系。程序使用与 ChatGPT 相同的图标，Windows 文件属性中的产品名称为 CodexPro。本版本未签名。
 
 ![CodexPro 在输入框下方显示输出速度、首 Token 延迟、缓存命中率、累计用量和上下文占用](docs/statusbar.png)
+
+## 启动方式
+
+**推荐直接双击「Codex」启动。** 五项读数都支持普通权限，程序不会主动请求管理员权限。
+
+| 使用方式 | 客户端行为 | 点击 Windows 通知 |
+| --- | --- | --- |
+| 双击快捷方式或 EXE（推荐） | 通过 Windows 注册的官方应用入口启动，使用本机回环连接 | 由官方客户端处理，CodexPro 不监听或关闭通知进程 |
+| 以管理员身份运行 | 尝试以管理员权限启动客户端，使用私有管道 | Windows 可能打开普通权限副本。CodexPro 仅在此模式检查并处理已确认的通知副本 |
+
+已有窗口时优先复用。启动过程中连续点击也只保留一个状态栏程序。切换权限前请保存工作，从系统托盘完全退出客户端。
+
+## 从 1.0.0 更新
+
+保存工作并从托盘完全退出 ChatGPT，等待旧版 CodexPro 退出。将新版 `CodexPro.exe` 替换到原位置即可，已有快捷方式和首次启动选择会保留。
+
+- **已创建桌面和开始菜单快捷方式**　默认路径为 `%LOCALAPPDATA%\CodexPro\CodexPro.exe`。仅运行下载目录中的新版不会更新旧快捷方式指向的文件。
+- **免安装使用**　替换原先下载的文件，直接双击运行。
 
 ## 开始使用
 
@@ -15,8 +33,6 @@ CodexPro 是独立的第三方工具，与 OpenAI 无隶属关系。程序使用
 3. 打开一个本地编程会话。鼠标悬停在读数上可查看明细。以后从新快捷方式或下载的 EXE 启动即可。已有同名入口时，新快捷方式会命名为「Codex（用量状态栏）」。
 
 **连接方式**　普通启动会在本机回环地址 `127.0.0.1` 开启临时调试端口。本机其他程序也可能通过该端口访问客户端，仅在可信的电脑上使用。完全退出客户端才会关闭端口。CodexPro 不修改官方应用包、账号配置或模型请求，不需要额外的 API Key。
-
-**管理员模式**　仅在确实需要时以管理员身份运行 CodexPro。它会尝试通过已注册的应用执行别名以同等权限启动 ChatGPT，并使用私有管道。已运行的普通权限窗口不会被强制关闭或提升权限。
 
 ## 读数含义
 
@@ -32,6 +48,8 @@ CodexPro 是独立的第三方工具，与 OpenAI 无隶属关系。程序使用
 
 ## 恢复与移除
 
+- 再次启动优先恢复已有主窗口。找不到可恢复的窗口时，请从托盘打开，不会再次请求 Windows 启动客户端。
+- 管理员模式下，CodexPro 会核对官方应用身份、Windows 会话、权限、启动时间、推送通知服务和点击参数。只有确认为通知新开的普通权限副本才会处理。若出现可识别的唯一主窗口，先请求正常关闭。若副本始终没有可见窗口或已退到后台，复查后可强制结束副本。遇到对话框、多窗口或身份不明时不会强制退出。处理时限为 10 秒，窗口仍可能短暂闪现或在超时后保留。
 - 首页、设置页、无法唯一识别会话的页面以及已有 Codex++ 同类状态栏的页面不会重复显示。官方应用更新可能影响兼容性。
 - 隐藏到托盘后辅助进程保持运行。页面重载或短时失联会自动重连，重试间隔最长 5 秒。普通模式下若辅助进程意外退出，再次双击「Codex」可尝试接回已核实的原窗口。
 - 如果第一次启动时系统已运行其他实例，请在任务完成后从托盘完全退出客户端，再打开 CodexPro。连接事件写入 `%TEMP%\CodexPro-status.log`，不记录会话内容、标识、端口或用量。日志达到 128 KiB 后停止写入。
@@ -53,4 +71,4 @@ cargo build --release --locked
 cargo test --release --locked
 ```
 
-成品位于 `target\release\CodexPro.exe`。隔离测试使用临时浏览器资料和模拟会话，覆盖状态栏、跨会话切换、用量解析、断线重连、私有管道、快捷方式与卸载。非默认 Chrome 路径可用 `CODEXPRO_TEST_CHROME` 指定。仅显式设置 `CODEXPRO_CHECK_LOCAL_THREAD` 时才额外只读检查对应的本地会话。
+成品位于 `target\release\CodexPro.exe`。隔离测试使用临时浏览器资料和模拟会话，覆盖状态栏、跨会话切换、用量解析、断线重连、普通启动参数校验、重复点击、通知副本判断、私有管道、快捷方式与卸载。非默认 Chrome 路径可用 `CODEXPRO_TEST_CHROME` 指定。仅显式设置 `CODEXPRO_CHECK_LOCAL_THREAD` 时才额外只读检查对应的本地会话。

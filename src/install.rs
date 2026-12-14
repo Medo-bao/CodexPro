@@ -82,7 +82,7 @@ pub fn first_launch() -> Result<()> {
         &base()?,
         || {
             platform::message(
-                "是否在桌面和开始菜单创建「Codex」快捷方式？\n\n选择「是」会将 CodexPro 安装到当前用户目录。\n选择「否」会直接运行，不创建快捷方式。\n\n只询问这一次。普通模式运行期间会开启本机调试端口。",
+                "是否在桌面和开始菜单创建「Codex」快捷方式？\n\n选择「是」会将 CodexPro 安装到当前用户目录。\n选择「否」会直接运行，不创建快捷方式。\n\n只询问这一次。建议直接双击启动，普通模式会开启本机调试端口。",
                 MB_YESNO | MB_ICONQUESTION,
             ) == IDYES
         },
@@ -234,7 +234,12 @@ fn shortcut_roundtrip() -> Result<()> {
     // Opting out does not prevent explicit installation later.
     install_at(app.clone(), roots.clone())?;
     for dir in &roots {
-        ensure!(owned(&dir.join("Codex.lnk"), &app.join(EXE)));
+        let shortcut = dir.join("Codex.lnk");
+        ensure!(owned(&shortcut, &app.join(EXE)));
+        // The Shell Link header must not request elevation (RunAsUser).
+        let header = fs::read(&shortcut)?;
+        let flags = u32::from_le_bytes(header[20..24].try_into()?);
+        ensure!(flags & 0x2000 == 0, "快捷方式不应请求管理员权限");
     }
     uninstall_at(app.clone(), roots.clone())?;
     fs::write(roots[0].join(NAMES[0]), "original")?;

@@ -10,15 +10,16 @@ use windows::{
         Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
         Storage::Packaging::Appx::*,
         System::{
-            Com::*, Diagnostics::ToolHelp::*, RemoteDesktop::ProcessIdToSessionId, Threading::*,
+            Com::*, Diagnostics::ToolHelp::*, RemoteDesktop::ProcessIdToSessionId, Rpc::*,
+            Threading::*, Wmi::*,
         },
         UI::{Shell::*, WindowsAndMessaging::*},
     },
-    core::{HSTRING, PCWSTR, PWSTR, w},
+    core::{BSTR, HSTRING, PCWSTR, PWSTR, w},
 };
 pub const FAMILY: &str = "OpenAI.Codex_2p2nqsd0c76g0";
 pub const AUMID: &str = "OpenAI.Codex_2p2nqsd0c76g0!App";
-pub const LOCAL_FLAGS: &str = "--remote-debugging-address=127.0.0.1 --remote-debugging-port=";
+const LOCAL_FLAGS: &str = "--remote-debugging-address=127.0.0.1 --remote-debugging-port=";
 
 pub struct Com;
 impl Com {
@@ -133,7 +134,7 @@ pub fn existing(app: &Path) -> Result<Option<App>> {
             let path = String::from_utf16_lossy(&e.szExeFile);
             if path.split('\0').next().is_some_and(|name| {
                 name.eq_ignore_ascii_case(&app.file_name().unwrap().to_string_lossy())
-            }) && let Ok(process) = official(e.th32ProcessID, app)
+            }) && let Ok(process) = matching_image(e.th32ProcessID, app)
             {
                 found.push((
                     e.th32ParentProcessID,
@@ -146,14 +147,33 @@ pub fn existing(app: &Path) -> Result<Option<App>> {
             }
             ok = Process32NextW(h.0, &mut e)
         }
-        let roots = found.iter().position(|(parent, entry)| {
-            entry.alive() && !found.iter().any(|(_, p)| p.pid == *parent)
-        });
+        // During a toast activation the OS can leave two separate roots alive.
+        // Always prefer the older client over the one just created by Windows.
+        let roots = found
+            .iter()
+            .enumerate()
+            .filter(|(_, (parent, entry))| {
+                entry.alive() && !found.iter().any(|(_, p)| p.pid == *parent)
+            })
+            .min_by_key(|(_, (_, entry))| entry.created_ms().unwrap_or(i64::MAX))
+            .map(|(i, _)| i);
+        ensure!(
+            roots.is_some() || !found.iter().any(|(_, p)| p.alive()),
+            "ChatGPT 正在切换进程，已避免重复启动。"
+        );
         Ok(roots.map(|i| found.swap_remove(i).1))
     }
 }
 
 pub fn official(pid: u32, app: &Path) -> Result<Handle> {
+    let handle = matching_image(pid, app)?;
+    verify_package(&handle)?;
+    Ok(handle)
+}
+
+// A standard process may query an elevated window's path but not its package.
+// Keep it in the tree so its sandboxed renderers never become apparent roots.
+fn matching_image(pid: u32, app: &Path) -> Result<Handle> {
     unsafe {
         let h = Handle(OpenProcess(
             PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
@@ -174,6 +194,12 @@ pub fn official(pid: u32, app: &Path) -> Result<Handle> {
                 .eq_ignore_ascii_case(&app.to_string_lossy()),
             "应用路径与注册的官方应用不符。"
         );
+        Ok(h)
+    }
+}
+
+pub fn verify_package(h: &Handle) -> Result<()> {
+    unsafe {
         let mut family = [0u16; 256];
         let mut len = family.len() as u32;
         GetPackageFamilyName(h.0, &mut len, Some(PWSTR(family.as_mut_ptr()))).ok()?;
@@ -181,11 +207,24 @@ pub fn official(pid: u32, app: &Path) -> Result<Handle> {
             String::from_utf16_lossy(&family[..len as usize - 1]) == FAMILY,
             "应用包身份不匹配。"
         );
-        Ok(h)
+        Ok(())
     }
 }
 
-pub fn activate(args: String) -> Result<u32> {
+fn standard_port(path: &Path, command: &str) -> Result<u16> {
+    let prefix = format!("\"{}\" {LOCAL_FLAGS}", path.display());
+    let suffix = command
+        .trim_end()
+        .strip_prefix(&prefix)
+        .context("原窗口未使用相同启动参数")?;
+    let port = suffix.parse::<u16>()?;
+    ensure!(port != 0 && suffix == port.to_string());
+    Ok(port)
+}
+
+pub fn activate(port: u16) -> Result<u32> {
+    ensure!(port != 0);
+    let args = format!("{LOCAL_FLAGS}{port}");
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let result = (|| -> Result<u32> {
@@ -214,14 +253,17 @@ const STOP: PCWSTR = w!("Local\\CodexPro.Test.Stop.v1");
 impl Guard {
     pub fn acquire() -> Result<Option<Self>> {
         unsafe {
-            let h = Handle(CreateMutexW(
+            // An ordinary second click needs only presence, not write access
+            // to the elevated worker's mutex.
+            let h = Handle(CreateMutexExW(
                 None,
-                false,
                 if cfg!(test) {
                     w!("Local\\CodexPro.Test.v1")
                 } else {
                     w!("Local\\CodexPro.Statusbar.v1")
                 },
+                0,
+                SYNCHRONIZATION_SYNCHRONIZE.0,
             )?);
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 return Ok(None);
@@ -281,36 +323,55 @@ pub struct App {
     pub process: Handle,
 }
 impl App {
-    // Only the registered application in the current desktop session, with our
-    // exact normal launch arguments, is eligible for an explicit second launch.
-    pub fn resume(&mut self, path: &Path) -> Result<()> {
-        use windows::Win32::System::{Rpc::*, Variant::VARIANT, Wmi::*};
-        use windows::core::BSTR;
-        ensure!(!elevated(self.process.0)?);
-        let command = unsafe {
-            let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER)?;
-            let empty = BSTR::new();
-            let services = locator.ConnectServer(
-                &BSTR::from(r"ROOT\CIMV2"),
-                &empty,
-                &empty,
-                &empty,
-                0,
-                &empty,
-                None,
+    pub fn created_ms(&self) -> Result<i64> {
+        let mut start = FILETIME::default();
+        unsafe {
+            GetProcessTimes(
+                self.process.0,
+                &mut start,
+                &mut FILETIME::default(),
+                &mut FILETIME::default(),
+                &mut FILETIME::default(),
             )?;
-            CoSetProxyBlanket(
-                &services,
-                RPC_C_AUTHN_WINNT,
-                RPC_C_AUTHZ_NONE,
-                None,
-                RPC_C_AUTHN_LEVEL_CALL,
-                RPC_C_IMP_LEVEL_IMPERSONATE,
-                None,
-                EOAC_NONE,
-            )?;
+        }
+        let ticks = ((start.dwHighDateTime as u64) << 32) | start.dwLowDateTime as u64;
+        Ok((ticks / 10_000) as i64 - 11_644_473_600_000)
+    }
+}
+
+pub fn wmi() -> Result<IWbemServices> {
+    unsafe {
+        let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER)?;
+        let empty = BSTR::new();
+        let services = locator.ConnectServer(
+            &BSTR::from(r"ROOT\CIMV2"),
+            &empty,
+            &empty,
+            &empty,
+            0,
+            &empty,
+            None,
+        )?;
+        CoSetProxyBlanket(
+            &services,
+            RPC_C_AUTHN_WINNT,
+            RPC_C_AUTHZ_NONE,
+            None,
+            RPC_C_AUTHN_LEVEL_CALL,
+            RPC_C_IMP_LEVEL_IMPERSONATE,
+            None,
+            EOAC_NONE,
+        )?;
+        Ok(services)
+    }
+}
+
+impl App {
+    pub fn launch_info(&self, services: &IWbemServices) -> Result<(String, u32)> {
+        use windows::Win32::System::Variant::VARIANT;
+        unsafe {
             let query = format!(
-                "SELECT CommandLine FROM Win32_Process WHERE ProcessId={}",
+                "SELECT CommandLine,ParentProcessId FROM Win32_Process WHERE ProcessId={}",
                 self.pid
             );
             let rows = services.ExecQuery(
@@ -323,56 +384,54 @@ impl App {
             let mut count = 0;
             rows.Next(1500, &mut row, &mut count).ok()?;
             let mut value = VARIANT::default();
-            row[0].as_ref().context("无法确认原窗口启动参数")?.Get(
-                w!("CommandLine"),
-                0,
-                &mut value,
-                None,
-                None,
-            )?;
-            BSTR::try_from(&value)?.to_string()
-        };
-        let prefix = format!("\"{}\" {LOCAL_FLAGS}", path.display());
-        let suffix = command
-            .trim_end()
-            .strip_prefix(&prefix)
-            .context("原窗口未使用相同启动参数")?;
-        let port = suffix.parse::<u16>()?;
-        ensure!(port != 0 && suffix == port.to_string());
+            let process = row[0].as_ref().context("无法确认原窗口启动参数")?;
+            process.Get(w!("CommandLine"), 0, &mut value, None, None)?;
+            let command = BSTR::try_from(&value)?.to_string();
+            let mut parent = VARIANT::default();
+            process.Get(w!("ParentProcessId"), 0, &mut parent, None, None)?;
+            Ok((command, u32::try_from(&parent)?))
+        }
+    }
+    // Only the registered application in the current desktop session, with our
+    // exact normal launch arguments, is eligible for an explicit second launch.
+    pub fn resume(&mut self, path: &Path) -> Result<()> {
+        ensure!(!elevated(self.process.0)?);
+        let (command, _) = self.launch_info(&wmi()?)?;
+        let port = standard_port(path, &command)?;
         self.port = port;
         ensure!(self.owns(None), "原窗口连接归属不符");
         Ok(())
     }
     pub fn focus(&self) -> Result<()> {
-        let hwnd = self
-            .window()
-            .context("ChatGPT 已在后台运行，请从托盘打开或完全退出后再启动。")?;
+        ensure!(
+            self.focus_if_ready(),
+            "ChatGPT 已在后台运行，请从托盘打开或完全退出后再启动。"
+        );
+        Ok(())
+    }
+    pub fn focus_if_ready(&self) -> bool {
+        let Some(hwnd) = self.window() else {
+            return false;
+        };
         unsafe {
-            if IsIconic(hwnd).as_bool() {
+            if IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() {
                 let _ = ShowWindowAsync(hwnd, SW_RESTORE);
             }
             if !SetForegroundWindow(hwnd).as_bool() {
                 let _ = FlashWindow(hwnd, true);
             }
         }
-        Ok(())
+        true
     }
-    fn window(&self) -> Option<HWND> {
+    pub fn window(&self) -> Option<HWND> {
         unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
             unsafe {
                 let probe = &mut *(data.0 as *mut (u32, Option<HWND>));
                 let mut pid = 0;
                 GetWindowThreadProcessId(hwnd, Some(&mut pid));
-                if pid == probe.0 && IsWindowVisible(hwnd).as_bool() {
-                    let mut class = [0; 128];
-                    let n = GetClassNameW(hwnd, &mut class);
-                    if n > 0
-                        && String::from_utf16_lossy(&class[..n as usize])
-                            .starts_with("Chrome_WidgetWin_")
-                    {
-                        probe.1 = Some(hwnd);
-                        return false.into();
-                    }
+                if pid == probe.0 && main_window(hwnd) {
+                    probe.1 = Some(hwnd);
+                    return (!IsWindowVisible(hwnd).as_bool()).into();
                 }
                 true.into()
             }
@@ -431,5 +490,51 @@ impl App {
             }
         }
         false
+    }
+}
+
+pub fn main_window(hwnd: HWND) -> bool {
+    unsafe {
+        let mut class = [0; 64];
+        let n = GetClassNameW(hwnd, &mut class);
+        if n <= 0
+            || &class[..n as usize] != w!("Chrome_WidgetWin_1").as_wide()
+            || GetAncestor(hwnd, GA_ROOTOWNER) != hwnd
+        {
+            return false;
+        }
+        let mut title = [0; 16];
+        let n = GetWindowTextW(hwnd, &mut title);
+        n > 0
+            && matches!(
+                String::from_utf16_lossy(&title[..n as usize]).as_str(),
+                "ChatGPT" | "Codex"
+            )
+    }
+}
+
+#[test]
+fn resume_only_standard_launcher() {
+    let path = Path::new(r"C:\Program Files\App\ChatGPT.exe");
+    let command = |args: &str| format!("\"{}\" {args}", path.display());
+    let valid = command(&format!("{LOCAL_FLAGS}8272"));
+    assert_eq!(standard_port(path, &valid).unwrap(), 8272);
+    assert!(standard_port(Path::new("other.exe"), &valid).is_err());
+    for args in [
+        "type=click&tag=123",
+        "--no-startup-window --do-not-de-elevate",
+        "--do-not-de-elevate --remote-debugging-pipe",
+        "--remote-debugging-address=0.0.0.0 --remote-debugging-port=8272",
+    ] {
+        assert!(standard_port(path, &command(args)).is_err());
+    }
+    for suffix in [
+        "0",
+        "0007",
+        "65536",
+        "8272 --type=renderer",
+        "8272 type=click&tag=1",
+    ] {
+        assert!(standard_port(path, &command(&format!("{LOCAL_FLAGS}{suffix}"))).is_err());
     }
 }

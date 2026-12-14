@@ -1,7 +1,10 @@
 //! Admin mode only inherits an already elevated caller. Never request UAC here.
+mod notifications;
+
 use crate::{
-    install,
-    platform::{self, AUMID, App, FAMILY, Handle},
+    bridge, install,
+    platform::{self, AUMID, App, FAMILY, Guard, Handle},
+    status,
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -164,7 +167,7 @@ pub(super) fn spawn(exe: &Path, work: &Path, options: &str) -> Result<(App, Pipe
     ))
 }
 
-pub fn launch(app: &Path) -> Result<(App, Pipes)> {
+fn launch(app: &Path) -> Result<(App, Pipes)> {
     ensure!(
         platform::is_admin()?,
         "请通过 Windows 以管理员身份运行 CodexPro。"
@@ -182,4 +185,29 @@ pub fn launch(app: &Path) -> Result<(App, Pipes)> {
         "Windows 未授予 ChatGPT 管理员权限，请完全退出已有实例后重试。"
     );
     Ok((child, pipes))
+}
+
+pub fn verify_existing(app: &App) -> Result<()> {
+    platform::verify_package(&app.process)?;
+    ensure!(
+        platform::elevated(app.process.0)?,
+        "ChatGPT 正在以普通权限运行。请直接双击「Codex」继续使用原窗口。切换权限前请从托盘完全退出 ChatGPT。"
+    );
+    Ok(())
+}
+
+pub fn start(path: PathBuf, guard: &Guard, home: &Path) -> Result<()> {
+    let (app, pipes) = launch(&path)?;
+    status("elevated client started");
+    notifications::start(app.pid, path);
+    let link = bridge::Private::connect(pipes);
+    // Closing the control pipe can close ChatGPT. Pause the UI on --stop,
+    // keeping the same pipe available for the next elevated launch.
+    loop {
+        let result = bridge::manage(&app, guard, home, Some(&link));
+        if !guard.wait_for_resume(&app) {
+            return result;
+        }
+        status("resuming private client");
+    }
 }

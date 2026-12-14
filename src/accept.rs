@@ -67,10 +67,8 @@ fn offline_window_and_usage() -> Result<()> {
     // This data is never passed to the browser fixture.
     if let Ok(id) = env::var("CODEXPRO_CHECK_LOCAL_THREAD") {
         let file = crate::platform::app_file()?;
-        ensure!(
-            crate::platform::existing(&file)?.is_some(),
-            "无法识别正在运行的官方应用"
-        );
+        let active = crate::platform::existing(&file)?.context("无法识别正在运行的官方应用")?;
+        crate::platform::verify_package(&active.process)?;
         let home = env::var_os("CODEX_HOME")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| {
@@ -312,6 +310,12 @@ fn offline_window_and_usage() -> Result<()> {
     let link = Private::connect(pipes);
     let guard = Guard::acquire()?.context("测试实例冲突")?;
     ensure!(Guard::acquire()?.is_none());
+    for click in (0..4)
+        .map(|_| std::thread::spawn(|| Guard::acquire().map(|g| g.is_none())))
+        .collect::<Vec<_>>()
+    {
+        ensure!(click.join().unwrap()?);
+    }
     let started = Instant::now();
     // Target metadata can precede the actual document navigation. Mirror the
     // production attach loop without relaxing the main-frame identity check.
