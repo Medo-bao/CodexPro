@@ -1,6 +1,6 @@
 [package]
 name = "codexpro"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2024"
 publish = false
 
@@ -24,6 +24,7 @@ windows = {version = "0.62", features = [
   "Win32_System_Wmi", "Win32_System_Ole", "Win32_System_Variant",
   "Win32_System_Com_StructuredStorage", "Win32_System_Rpc", "Win32_System_RemoteDesktop"
 ]}
+zstd = { version = "0.13", default-features = false, features = ["thin"] }
 
 [build-dependencies]
 tauri-winres = "0.3"

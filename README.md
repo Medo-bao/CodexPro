@@ -1,8 +1,8 @@
-# CodexPro 1.0.1
+# CodexPro 1.0.2
 
 在 Windows 版 Codex 的输入框下方显示一行用量信息。打开本地编程会话后，状态栏会随会话切换，窗口变窄时自动缩短标签。
 
-**[下载 CodexPro 1.0.1 · Windows x64](https://github.com/Medo-bao/CodexPro/releases/download/v1.0.1/CodexPro.exe)**　·　[版本说明](https://github.com/Medo-bao/CodexPro/releases/tag/v1.0.1)
+**[下载 CodexPro 1.0.2 · Windows x64](https://github.com/Medo-bao/CodexPro/releases/download/v1.0.2/CodexPro.exe)**　·　[版本说明](https://github.com/Medo-bao/CodexPro/releases/tag/v1.0.2)
 
 CodexPro 是独立的第三方工具，与 OpenAI 无隶属关系。程序使用与 ChatGPT 相同的图标，Windows 文件属性中的产品名称为 CodexPro。本版本未签名。
 
@@ -19,7 +19,7 @@ CodexPro 是独立的第三方工具，与 OpenAI 无隶属关系。程序使用
 
 已有窗口时优先复用。启动过程中连续点击也只保留一个状态栏程序。切换权限前请保存工作，从系统托盘完全退出客户端。
 
-## 从 1.0.0 更新
+## 更新旧版本
 
 保存工作并从托盘完全退出 ChatGPT，等待旧版 CodexPro 退出。将新版 `CodexPro.exe` 替换到原位置即可，已有快捷方式和首次启动选择会保留。
 
@@ -38,13 +38,15 @@ CodexPro 是独立的第三方工具，与 OpenAI 无隶属关系。程序使用
 
 | 指标 | 计算方式 |
 | --- | --- |
-| tok/s | 同轮相邻用量记录中，输出增量之和除以有效间隔之和。至少需要两次采样，可能包含工具调用与等待时间。 |
-| 首 Token | 使用任务完成记录的 `time_to_first_token_ms`。本轮尚未结束时显示上一已完成轮次，并在悬停提示中注明。 |
+| tok/s | 同轮相邻采样的输出增量之和除以有效间隔之和（0.5 至 120 秒）。没有有效间隔时，任务完成后用本轮输出量除以总耗时，包含首 Token 等待时间。两种估算都可能包含推理和工具耗时，悬停可查看口径。 |
+| 首 Token | 使用任务完成记录的 `time_to_first_token_ms`。本轮暂无该值时，保留最近一次可用的延迟并标注「上轮首 Token」。 |
 | 缓存命中 | 本轮缓存输入量除以输入总量。优先读取 `turn_token_usage`，缺失时按有效调用去重汇总。找不到轮次边界时标为单次缓存。 |
 | 累计 | 当前会话的 `thread_token_usage.total_tokens`，缺失时用 `total_token_usage.total_tokens`。缓存输入已计入，不重复相加。该数字不代表费用。 |
 | 圆环 | 最近一次调用使用的 Token 数除以模型上下文容量。新一轮首次调用前保留上次读数。 |
 
-数据来自当前用户的 `CODEX_HOME` 或 `%USERPROFILE%\.codex`。程序只读查询本地索引，初次读取会话记录末尾最多 8 MiB，随后增量读取。数据不足时显示 `--`。状态栏不会额外调用模型。
+数据来自当前用户的 `CODEX_HOME` 或 `%USERPROFILE%\.codex`。程序只读查询本地索引，会话续写到新文件后会自动切换。普通记录初次读取末尾最多 8 MiB，随后分批读取新增内容。长轮次开头超出该范围时，程序使用同会话用量记录中的轮次标识，速度按可见采样估算。旧记录缺少整轮输出量时，只有读到本轮开始标记才会尝试按去重后的调用记录汇总输出量。
+
+若当前会话只剩 `.jsonl.zst` 压缩记录，程序会分批解压读取，不生成解压文件。大记录可能需要等待几次刷新。数据不足时显示 `--`。状态栏不会额外调用模型。
 
 ## 恢复与移除
 

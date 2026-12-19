@@ -84,7 +84,11 @@
     return lines.join('\n');
   }
   function draw(data) {
-    const s=Number.isFinite(data.speed)?Math.round(data.speed)+' tok/s':'-- tok/s';
+    const rate=data.speed;
+    const s=(!Number.isFinite(rate)?'--':rate<0.1?'<0.1':rate<1?rate.toFixed(1):Math.round(rate))+' tok/s';
+    const rateTitle=!Number.isFinite(rate)?'等待更多用量采样或本轮完成':
+      data.whole_turn?'本轮平均输出速度 '+s+'，按本轮输出量除以总耗时，含首 Token 等待、推理和工具时间':
+      '本轮近似输出速度 '+s+'，按相邻用量采样估算，含工具和等待时间';
     const ms=data.ttft_ms;
     const t=Number.isFinite(ms)?(ms<1000?ms+'ms':(ms/1000).toFixed(2)+'s'):'--';
     const ttft=Number.isFinite(ms)?(data.previous_turn?'上一已完成轮次':'本轮')+'首 Token 延迟 '+digits.format(ms)+' ms':'等待任务完成后记录首 Token 延迟';
@@ -94,10 +98,10 @@
     const pct=data.window && data.used!=null ? 100*data.used/data.window : null;
     const p=pct==null?'--':Math.round(Math.min(100,pct))+'%';
     const tip=pct==null?'等待用量数据':data.used.toLocaleString()+' / '+data.window.toLocaleString()+' tokens';
-    const next=[s,t,ttft,c,details,p,tip,data.one].join('|');
+    const next=[rateTitle,t,ttft,c,details,p,tip,data.one].join('|');
     if(next===fingerprint) return;
     fingerprint=next;
-    speed(s,'本轮近似输出吞吐 '+s+'，含工具和等待时间，至少需要两次有效采样');
+    speed(s,rateTitle);
     latency(t,ttft,0,data.previous_turn?'上轮首 Token':'首 Token');
     cache(c,(data.one?'最近一次调用':'本轮')+'输入缓存命中率 '+c,0,data.one?'单次缓存':null);
     total(sum,details);

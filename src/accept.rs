@@ -6,11 +6,28 @@ use std::{
     io::Write,
     net::TcpListener,
     os::windows::process::CommandExt,
+    path::PathBuf,
     process::{Child, Command},
 };
 use windows::Win32::System::Threading::*;
 const FIRST: &str = "019abc01-0123-7123-8123-000000000001";
 const SECOND: &str = "019abc01-0123-7123-8123-000000000002";
+
+struct FixtureDir(PathBuf);
+impl Drop for FixtureDir {
+    fn drop(&mut self) {
+        // Chromium helpers can briefly hold profile files after Browser.close.
+        for _ in 0..10 {
+            if fs::remove_dir_all(&self.0).is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if let Err(err) = fs::remove_dir_all(&self.0) {
+            eprintln!("无法清理验收目录 {}: {err}", self.0.display());
+        }
+    }
+}
 
 struct Browser(Child);
 impl Drop for Browser {
@@ -27,7 +44,7 @@ fn token(seconds: u8, out: u64) -> String {
     "total_token_usage":{"input_tokens":17571790,"cached_input_tokens":17229568,"output_tokens":out,"total_tokens":out+17571790}}}}).to_string()+"\n"
 }
 fn completed(id: &str, ms: u64) -> String {
-    json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":id,"time_to_first_token_ms":ms}}).to_string()+"\n"
+    json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":id,"time_to_first_token_ms":ms,"duration_ms":10000}}).to_string()+"\n"
 }
 fn prepare(dir: &Path) -> Result<()> {
     let sessions = dir.join("sessions");
@@ -35,7 +52,12 @@ fn prepare(dir: &Path) -> Result<()> {
     let db = rusqlite::Connection::open(dir.join("state_5.sqlite"))?;
     db.execute_batch("CREATE TABLE threads(id TEXT PRIMARY KEY,rollout_path TEXT);")?;
     for id in [FIRST, SECOND] {
-        let path = sessions.join(format!("rollout-{id}.jsonl"));
+        let mut path = sessions.join(format!("rollout-{id}.jsonl"));
+        if id == FIRST {
+            // The old recording still exists after the thread resumes.
+            fs::write(&path, token(1, 25))?;
+            path = sessions.join(format!("rollout-{id}_{SECOND}.jsonl"));
+        }
         let mut f = fs::File::create(&path)?;
         let begin = json!({"type":"event_msg","payload":{"type":"task_started","turn_id":id}});
         writeln!(f, "{begin}")?;
@@ -80,13 +102,22 @@ fn offline_window_and_usage() -> Result<()> {
             "无法读取会话用量"
         );
         eprintln!(
-            "Verified running package and current thread stats, model window {:?}, session {:?}, ttft {:?} ms",
-            reading.window, reading.session, reading.ttft_ms
+            "Verified running package and thread stats, window {:?}, session {:?}, ttft {:?} ms, speed {:?} tok/s, cache {:?}% (single call: {})",
+            reading.window,
+            reading.session,
+            reading.ttft_ms,
+            reading.speed,
+            reading.cache,
+            reading.one
         );
     }
     let target = env::current_dir()?.join("target");
-    let dir = target.join(format!("render-{}", std::process::id()));
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let dir = target.join(format!("render-{}-{stamp}", std::process::id()));
     fs::create_dir(&dir)?;
+    let _fixture = FixtureDir(dir.clone());
     prepare(&dir)?;
     let path = dir.join("codexpro-fixture.html");
     fs::write(&path, include_str!("../qa/fixture.html"))?;
@@ -144,6 +175,7 @@ fn offline_window_and_usage() -> Result<()> {
     ensure!(
         p.thread == FIRST
             && p.previous["reading"]["speed"] == 126.0
+            && p.previous["reading"]["whole_turn"] == false
             && p.previous["reading"]["session"]["tokens"] == 17573350
             && p.previous["reading"]["ttft_ms"] == 2348
             && p.previous["reading"]["one"] == false,
@@ -170,7 +202,7 @@ fn offline_window_and_usage() -> Result<()> {
         }
         let pic = p.call("Page.captureScreenshot", json!({"format":"png"}))?;
         fs::write(
-            target.join(format!("{name}.png")),
+            dir.join(format!("{name}.png")),
             STANDARD.decode(pic["data"].as_str().unwrap())?,
         )?;
     }
@@ -215,7 +247,7 @@ fn offline_window_and_usage() -> Result<()> {
             && text(&mut p)?.contains("350ms")
     );
     let record = json!({"type":"token_usage_record","payload":{"thread_id":SECOND,"turn_id":"next",
-        "thread_token_usage":{"total_tokens":18100200},"turn_token_usage":{"input_tokens":1000,"cached_input_tokens":750}}});
+        "thread_token_usage":{"total_tokens":18100200},"turn_token_usage":{"input_tokens":1000,"cached_input_tokens":750,"output_tokens":300}}});
     // A lower model total can follow the thread snapshot for the same call.
     write!(
         f,
@@ -231,6 +263,9 @@ fn offline_window_and_usage() -> Result<()> {
             && p.previous["reading"]["session"]["tokens"] == 18100200
             && p.previous["reading"]["cache"] == 75.0
             && p.previous["reading"]["ttft_ms"] == 1020
+            && p.previous["reading"]["speed"] == 30.0
+            && p.previous["reading"]["whole_turn"] == true
+            && text(&mut p)?.contains("本轮平均输出速度 30 tok/s")
     );
     p.eval("const x=document.querySelector('main');x.querySelector('[data-codexpro]').remove();x.replaceWith(x.cloneNode(true));true")?;
     p.tick(&dir)?;
